@@ -1,6 +1,8 @@
-// Shared TypeScript types for SwingZone pairing and sensor streaming.
+// Shared TypeScript types for SwingZone pairing, sensor streaming, and gesture detection.
 
 export type ConnectionStatus = 'connected' | 'disconnected' | 'reconnecting';
+
+export type SensitivityLevel = 'low' | 'medium' | 'high';
 
 export interface Vector3 {
   x: number;
@@ -46,8 +48,31 @@ export interface PingMessage {
   type: 'ping';
 }
 
+// Brief haptic feedback message sent from /screen back to /controller when a swing is detected.
+export interface SwingDetectedMessage {
+  type: 'swing_detected';
+  power: number; // 0..1
+  isFlick: boolean;
+}
+
 export type ClientToHostMessage = HelloMessage | SensorPacket;
-export type HostToClientMessage = WelcomeMessage | PingMessage;
+export type HostToClientMessage = WelcomeMessage | PingMessage | SwingDetectedMessage;
+
+export interface SwingEvent {
+  playerId: string;
+  power: number; // 0 to 1
+  direction: number; // Angle in degrees (0 to 359)
+  duration: number; // Milliseconds
+  timestamp: number;
+}
+
+export interface FlickEvent {
+  playerId: string;
+  power: number; // 0 to 1
+  direction: number; // Angle in degrees (0 to 359)
+  duration: number; // Milliseconds
+  timestamp: number;
+}
 
 export interface PlayerColor {
   name: string;
@@ -70,4 +95,10 @@ export interface PlayerSlot {
   packetsPerSecond: number;
   lastPacketTime: number | null;
   lastPingSentAt: number | null;
+  // Phase 2 gesture state per player
+  lastSwing: SwingEvent | null;
+  lastFlick: FlickEvent | null;
+  lastGestureWasFlick: boolean;
+  swingCount: number;
+  flickCount: number;
 }

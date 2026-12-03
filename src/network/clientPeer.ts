@@ -42,6 +42,7 @@ export interface ClientPeerCallbacks {
   onStatusChange: (status: ConnectionStatus) => void;
   onWelcome: (welcome: WelcomeMessage) => void;
   onPing: () => void;
+  onSwingDetected?: (power: number, isFlick: boolean) => void;
   onError: (message: string) => void;
 }
 
@@ -198,6 +199,8 @@ export class ClientPeerManager {
         this.callbacks.onWelcome(msg);
       } else if (msg.type === 'ping') {
         this.callbacks.onPing();
+      } else if (msg.type === 'swing_detected') {
+        this.callbacks.onSwingDetected?.(msg.power, msg.isFlick);
       }
     });
 

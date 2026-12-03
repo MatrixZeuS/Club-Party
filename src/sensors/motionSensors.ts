@@ -205,6 +205,17 @@ export function triggerPingVibration(): boolean {
   return false;
 }
 
+/**
+ * Triggers a brief haptic buzz when the screen confirms a swing.
+ */
+export function triggerSwingVibration(power: number): boolean {
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    const durationMs = power >= 0.7 ? 65 : 40;
+    return navigator.vibrate(durationMs);
+  }
+  return false;
+}
+
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }

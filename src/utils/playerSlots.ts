@@ -1,6 +1,6 @@
 // Pure functions for managing the 4 player slots, reconnect matching, and packet rate stats.
 
-import type { PlayerColor, PlayerSlot, SensorPacket, Vector3 } from '../types/swingzone';
+import type { FlickEvent, PlayerColor, PlayerSlot, SensorPacket, SwingEvent, Vector3 } from '../types/swingzone';
 
 export const MAX_PLAYERS = 4;
 
@@ -56,6 +56,11 @@ export function createInitialSlots(): PlayerSlot[] {
     packetsPerSecond: 0,
     lastPacketTime: null,
     lastPingSentAt: null,
+    lastSwing: null,
+    lastFlick: null,
+    lastGestureWasFlick: false,
+    swingCount: 0,
+    flickCount: 0,
   }));
 }
 
@@ -141,6 +146,11 @@ export function clearSlot(slots: PlayerSlot[], slotIndex: number): PlayerSlot[] 
           packetsPerSecond: 0,
           lastPacketTime: null,
           lastPingSentAt: null,
+          lastSwing: null,
+          lastFlick: null,
+          lastGestureWasFlick: false,
+          swingCount: 0,
+          flickCount: 0,
         }
       : s
   );
@@ -168,6 +178,29 @@ export function applySensorPacket(
           magnitude,
           packetsPerSecond,
           lastPacketTime: nowMs,
+        }
+      : s
+  );
+}
+
+/**
+ * Records a detected swing (and optional flick) onto the matching player slot.
+ */
+export function applyGestureEvent(
+  slots: PlayerSlot[],
+  clientId: string,
+  swing: SwingEvent,
+  flick: FlickEvent | null
+): PlayerSlot[] {
+  return slots.map((s) =>
+    s.clientId === clientId
+      ? {
+          ...s,
+          lastSwing: swing,
+          lastFlick: flick ?? s.lastFlick,
+          lastGestureWasFlick: flick !== null,
+          swingCount: s.swingCount + 1,
+          flickCount: s.flickCount + (flick ? 1 : 0),
         }
       : s
   );

@@ -15,6 +15,7 @@ import {
   requestMotionPermission,
   startMotionListeners,
   triggerPingVibration,
+  triggerSwingVibration,
   type SensorStreamHandle,
 } from '../sensors/motionSensors';
 import { createWakeLockManager, type WakeLockController } from '../sensors/wakeLock';
@@ -38,6 +39,7 @@ export function ControllerPage() {
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('disconnected');
   const [assignedPlayer, setAssignedPlayer] = useState<WelcomeMessage | null>(null);
   const [pingFlash, setPingFlash] = useState<boolean>(false);
+  const [swingFlash, setSwingFlash] = useState<{ power: number; isFlick: boolean } | null>(null);
 
   const peerRef = useRef<ClientPeerManager | null>(null);
   const sensorRef = useRef<SensorStreamHandle | null>(null);
@@ -157,6 +159,11 @@ export function ControllerPage() {
         setPingFlash(true);
         window.setTimeout(() => setPingFlash(false), 450);
       },
+      onSwingDetected(power, isFlick) {
+        triggerSwingVibration(power);
+        setSwingFlash({ power, isFlick });
+        window.setTimeout(() => setSwingFlash(null), 450);
+      },
       onError(msg) {
         setErrorMessage(msg);
       },
@@ -230,6 +237,12 @@ export function ControllerPage() {
           {pingFlash && (
             <p className="mt-6 rounded-xl bg-white/20 px-5 py-2.5 text-lg font-semibold">
               Vibration ping received
+            </p>
+          )}
+
+          {swingFlash && (
+            <p className="mt-6 rounded-xl bg-white/20 px-5 py-2.5 text-lg font-semibold">
+              {swingFlash.isFlick ? 'Flick' : 'Swing'} · {Math.round(swingFlash.power * 100)}%
             </p>
           )}
         </div>

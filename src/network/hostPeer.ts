@@ -3,8 +3,20 @@
 // accepts up to 4 phone controllers, handles reconnects, and sends vibration pings.
 
 import Peer, { type DataConnection } from 'peerjs';
-import type { ClientToHostMessage, HostToClientMessage, PlayerSlot, SensorPacket } from '../types/swingzone';
 import {
+  GestureEngine,
+  SENSITIVITY_PRESETS,
+  type GraphSamplePoint,
+} from '../gesture/gestureEngine';
+import type {
+  ClientToHostMessage,
+  HostToClientMessage,
+  PlayerSlot,
+  SensitivityLevel,
+  SensorPacket,
+} from '../types/swingzone';
+import {
+  applyGestureEvent,
   applySensorPacket,
   assignClientToSlot,
   clearSlot,
@@ -19,7 +31,7 @@ export type HostPeerState = 'initializing' | 'ready' | 'error';
 export interface HostCallbacks {
   onStateChange: (state: HostPeerState, roomCode: string | null, errorMessage?: string) => void;
   onSlotsChange: (slots: PlayerSlot[]) => void;
-  onMagnitudeSample?: (slotIndex: number, magnitude: number, timestampMs: number) => void;
+  onDebugSample?: (slotIndex: number, sample: GraphSamplePoint) => void;
 }
 
 const ICE_CONFIG = {
@@ -38,6 +50,7 @@ export class HostPeerManager {
   private slots: PlayerSlot[] = createInitialSlots();
   private connections = new Map<string, DataConnection>(); // clientId -> active connection
   private packetWindows = new Map<string, number[]>(); // clientId -> recent timestamps for PPS
+  private gestureEngines: GestureEngine[];
   private callbacks: HostCallbacks;
   private attempts = 0;
   private destroyed = false;
@@ -45,12 +58,25 @@ export class HostPeerManager {
 
   constructor(callbacks: HostCallbacks) {
     this.callbacks = callbacks;
+    // One GestureEngine instance per player slot (1..4)
+    this.gestureEngines = [0, 1, 2, 3].map(
+      (idx) => new GestureEngine(`player-${idx + 1}`, SENSITIVITY_PRESETS.medium)
+    );
+  }
+
+  setSensitivity(level: SensitivityLevel): void {
+    for (const engine of this.gestureEngines) {
+      engine.setSensitivity(level);
+    }
   }
 
   start(): void {
     this.destroyed = false;
     this.attempts = 0;
     this.slots = createInitialSlots();
+    for (const engine of this.gestureEngines) {
+      engine.reset();
+    }
     this.callbacks.onSlotsChange(this.slots);
     this.startWatchdog();
     this.tryCreatePeer();
@@ -61,6 +87,9 @@ export class HostPeerManager {
     this.connections.clear();
     this.packetWindows.clear();
     this.slots = createInitialSlots();
+    for (const engine of this.gestureEngines) {
+      engine.reset();
+    }
     this.attempts = 0;
     this.callbacks.onSlotsChange(this.slots);
     this.tryCreatePeer();
@@ -107,6 +136,7 @@ export class HostPeerManager {
       this.packetWindows.delete(target.clientId);
     }
     this.slots = clearSlot(this.slots, slotIndex);
+    this.gestureEngines[slotIndex]?.reset();
     this.callbacks.onSlotsChange(this.slots);
   }
 
@@ -251,9 +281,34 @@ export class HostPeerManager {
 
     this.slots = applySensorPacket(this.slots, clientId, packet, nextWindow.length, now);
     const updatedSlot = this.slots.find((s) => s.clientId === clientId);
+
     if (updatedSlot) {
-      this.callbacks.onMagnitudeSample?.(updatedSlot.slotIndex, updatedSlot.magnitude, now);
+      const engine = this.gestureEngines[updatedSlot.slotIndex];
+      if (engine) {
+        const result = engine.processPacket(packet);
+        this.callbacks.onDebugSample?.(updatedSlot.slotIndex, {
+          magnitude: result.rawMagnitude,
+          smoothed: result.smoothedMagnitude,
+          marker: result.marker ?? undefined,
+          accepted: result.accepted,
+          isFlick: result.flick !== null,
+        });
+
+        if (result.swing) {
+          this.slots = applyGestureEvent(this.slots, clientId, result.swing, result.flick);
+          const conn = this.connections.get(clientId);
+          if (conn && conn.open) {
+            const feedback: HostToClientMessage = {
+              type: 'swing_detected',
+              power: result.swing.power,
+              isFlick: result.flick !== null,
+            };
+            conn.send(feedback);
+          }
+        }
+      }
     }
+
     this.callbacks.onSlotsChange(this.slots);
   }
 

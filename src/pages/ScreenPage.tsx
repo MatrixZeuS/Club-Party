@@ -4,13 +4,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Check, Copy, RefreshCw } from 'lucide-react';
+import {
+  SENSITIVITY_PRESETS,
+  type GraphSamplePoint,
+} from '../gesture/gestureEngine';
 import { HostPeerManager, type HostPeerState } from '../network/hostPeer';
-import type { PlayerSlot } from '../types/swingzone';
+import type { PlayerSlot, SensitivityLevel } from '../types/swingzone';
 import { createInitialSlots, MAX_PLAYERS } from '../utils/playerSlots';
 import { RouterLink } from '../utils/router';
 import { PlayerTelemetryCard } from '../components/PlayerTelemetryCard';
 
 const MAX_GRAPH_HISTORY = 220;
+const SENSITIVITY_LEVELS: SensitivityLevel[] = ['low', 'medium', 'high'];
 
 export function ScreenPage() {
   const [peerState, setPeerState] = useState<HostPeerState>('initializing');
@@ -18,15 +23,19 @@ export function ScreenPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [slots, setSlots] = useState<PlayerSlot[]>(() => createInitialSlots());
   const [copied, setCopied] = useState(false);
+  const [sensitivity, setSensitivity] = useState<SensitivityLevel>('medium');
+  const [showDebugOverlay, setShowDebugOverlay] = useState<boolean>(true);
 
   const hostRef = useRef<HostPeerManager | null>(null);
-  // Stable ref objects for each player's 60 Hz acceleration magnitude trace
-  const slotBufferRefs = useRef<[React.RefObject<number[]>, React.RefObject<number[]>, React.RefObject<number[]>, React.RefObject<number[]>]>([
-    { current: [] },
-    { current: [] },
-    { current: [] },
-    { current: [] },
-  ]);
+  // Stable ref objects for each player's 60 Hz acceleration & marker trace
+  const slotBufferRefs = useRef<
+    [
+      React.RefObject<GraphSamplePoint[]>,
+      React.RefObject<GraphSamplePoint[]>,
+      React.RefObject<GraphSamplePoint[]>,
+      React.RefObject<GraphSamplePoint[]>,
+    ]
+  >([{ current: [] }, { current: [] }, { current: [] }, { current: [] }]);
   // Throttle React state updates for telemetry cards to ~20 Hz to keep 4x60Hz rendering effortless
   const latestSlotsRef = useRef<PlayerSlot[]>(slots);
   const lastUiSyncRef = useRef<number>(0);
@@ -46,22 +55,24 @@ export function ScreenPage() {
         setErrorMsg(message ?? null);
       },
       onSlotsChange(nextSlots) {
+        const prevSlots = latestSlotsRef.current;
         latestSlotsRef.current = nextSlots;
-        // Immediately reflect connection/disconnection transitions
-        const hasStatusChange = nextSlots.some(
+        // Immediately reflect connection, ping, or new swing transitions
+        const hasImmediateChange = nextSlots.some(
           (slot, i) =>
-            slot.status !== slots[i]?.status ||
-            slot.lastPingSentAt !== slots[i]?.lastPingSentAt
+            slot.status !== prevSlots[i]?.status ||
+            slot.lastPingSentAt !== prevSlots[i]?.lastPingSentAt ||
+            slot.swingCount !== prevSlots[i]?.swingCount
         );
-        if (hasStatusChange || Date.now() - lastUiSyncRef.current >= 50) {
+        if (hasImmediateChange || Date.now() - lastUiSyncRef.current >= 50) {
           setSlots(nextSlots);
           lastUiSyncRef.current = Date.now();
         }
       },
-      onMagnitudeSample(slotIndex, magnitude) {
+      onDebugSample(slotIndex, sample) {
         const buffer = slotBufferRefs.current[slotIndex]?.current;
         if (!buffer) return;
-        buffer.push(magnitude);
+        buffer.push(sample);
         if (buffer.length > MAX_GRAPH_HISTORY) {
           buffer.splice(0, buffer.length - MAX_GRAPH_HISTORY);
         }
@@ -76,8 +87,12 @@ export function ScreenPage() {
       manager.destroy();
       hostRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Push sensitivity changes live to all 4 GestureEngine instances
+  useEffect(() => {
+    hostRef.current?.setSensitivity(sensitivity);
+  }, [sensitivity]);
 
   const controllerUrl = roomCode
     ? `${window.location.origin}/controller?room=${roomCode}`
@@ -162,7 +177,7 @@ export function ScreenPage() {
           <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
             <div className="max-w-2xl">
               <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-slate-500">
-                <span>Phase 1 · Pairing &amp; Sensor Telemetry</span>
+                <span>Phase 2 · Gesture Detection &amp; Telemetry</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums text-slate-700">
                   {connectedCount} / {MAX_PLAYERS} Players Connected
@@ -261,15 +276,84 @@ export function ScreenPage() {
           </div>
         </section>
 
-        {/* Connected Players Telemetry Grid (up to 4 slots) */}
+        {/* Connected Players + Gesture Controls */}
         <section aria-label="Connected players" className="mt-6">
-          <div className="mb-3.5 flex items-center justify-between">
-            <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900">
-              Player Controllers
-            </h2>
-            <span className="text-xs font-medium text-slate-500">
-              Live 60 Hz WebRTC Sensor Stream
-            </span>
+          <div className="mb-4 flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white px-5 py-4 lg:flex-row lg:items-center">
+            <div>
+              <div className="flex items-center gap-3">
+                <h2 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+                  Player Controllers
+                </h2>
+                <span aria-hidden="true" className="text-slate-300">
+                  ·
+                </span>
+                <span className="text-xs font-medium text-slate-500">
+                  Try a weak swing vs. hard swing (slow tilts should stay ignored)
+                </span>
+              </div>
+              <div className="mt-1 font-mono text-xs tabular-nums text-slate-500">
+                Start {SENSITIVITY_PRESETS[sensitivity].startThreshold.toFixed(1)} m/s² · End{' '}
+                {SENSITIVITY_PRESETS[sensitivity].endThreshold.toFixed(1)} m/s² · Min gyro{' '}
+                {SENSITIVITY_PRESETS[sensitivity].minRotationRate}°/s · Cooldown{' '}
+                {SENSITIVITY_PRESETS[sensitivity].cooldownMs} ms
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4">
+              {/* Sensitivity Slider: Low / Medium / High */}
+              <div className="flex items-center gap-3">
+                <label
+                  htmlFor="sensitivity-slider"
+                  className="text-xs font-semibold text-slate-700 whitespace-nowrap"
+                >
+                  Sensitivity
+                </label>
+                <input
+                  id="sensitivity-slider"
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={1}
+                  value={SENSITIVITY_LEVELS.indexOf(sensitivity)}
+                  onChange={(e) => {
+                    const idx = Number(e.target.value);
+                    const next = SENSITIVITY_LEVELS[idx] ?? 'medium';
+                    setSensitivity(next);
+                  }}
+                  aria-valuetext={sensitivity}
+                  className="h-2 w-24 cursor-pointer accent-blue-700"
+                />
+                <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                  {SENSITIVITY_LEVELS.map((level) => (
+                    <button
+                      key={level}
+                      type="button"
+                      onClick={() => setSensitivity(level)}
+                      className={`rounded-md px-2.5 py-1 text-xs font-semibold capitalize transition-colors whitespace-nowrap shrink-0 ${
+                        sensitivity === level
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {level}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                aria-pressed={showDebugOverlay}
+                onClick={() => setShowDebugOverlay((prev) => !prev)}
+                className={`inline-flex min-h-[36px] items-center rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  showDebugOverlay
+                    ? 'border-teal-700 bg-teal-50 text-teal-800'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                Debug markers: {showDebugOverlay ? 'On' : 'Off'}
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
@@ -278,6 +362,9 @@ export function ScreenPage() {
                 key={slot.playerNumber}
                 slot={slot}
                 samplesRef={slotBufferRefs.current[index]}
+                startThreshold={SENSITIVITY_PRESETS[sensitivity].startThreshold}
+                endThreshold={SENSITIVITY_PRESETS[sensitivity].endThreshold}
+                showDebugOverlay={showDebugOverlay}
                 onTestVibration={handleTestVibration}
                 onClearSlot={handleClearSlot}
               />
