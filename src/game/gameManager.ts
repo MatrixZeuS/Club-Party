@@ -46,6 +46,23 @@ export function createKeyboardDebugPlayer(): GamePlayer {
   };
 }
 
+/**
+ * Builds the CPU opponent player for solo Table Tennis matches.
+ */
+export function createAiOpponentPlayer(difficultyLabel = 'Medium'): GamePlayer {
+  const color = PLAYER_COLORS[1];
+  return {
+    playerId: 'ai-opponent',
+    slotIndex: 1,
+    playerNumber: 2,
+    clientId: null,
+    name: `CPU (${difficultyLabel})`,
+    colorName: color.name,
+    colorHex: color.hex,
+    isKeyboardDebug: false,
+  };
+}
+
 export class GameManager {
   private phase: GamePhase = 'Lobby';
   private players: GamePlayer[] = [];
