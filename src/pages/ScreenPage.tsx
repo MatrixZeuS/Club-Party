@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Check, Copy, RefreshCw } from 'lucide-react';
+import { Check, Copy, Keyboard, Play, RefreshCw } from 'lucide-react';
 import {
   SENSITIVITY_PRESETS,
   type GraphSamplePoint,
@@ -11,13 +11,23 @@ import {
 import { HostPeerManager, type HostPeerState } from '../network/hostPeer';
 import type { PlayerSlot, SensitivityLevel } from '../types/swingzone';
 import { createInitialSlots, MAX_PLAYERS } from '../utils/playerSlots';
-import { RouterLink } from '../utils/router';
+import { RouterLink, useLocationState } from '../utils/router';
 import { PlayerTelemetryCard } from '../components/PlayerTelemetryCard';
+import {
+  buildGamePlayersFromSlots,
+  createKeyboardDebugPlayer,
+  GameManager,
+} from '../game/gameManager';
+import { BowlingGame, type BowlingUiSnapshot } from '../game/bowling/BowlingGame';
+import type { GamePhase, PlayerScoreSummary } from '../game/types';
+import { BowlingHUD } from '../components/bowling/BowlingHUD';
+import { ResultsScreen } from '../components/bowling/ResultsScreen';
 
 const MAX_GRAPH_HISTORY = 220;
 const SENSITIVITY_LEVELS: SensitivityLevel[] = ['low', 'medium', 'high'];
 
 export function ScreenPage() {
+  const { search } = useLocationState();
   const [peerState, setPeerState] = useState<HostPeerState>('initializing');
   const [roomCode, setRoomCode] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -26,7 +36,34 @@ export function ScreenPage() {
   const [sensitivity, setSensitivity] = useState<SensitivityLevel>('medium');
   const [showDebugOverlay, setShowDebugOverlay] = useState<boolean>(true);
 
+  const [gamePhase, setGamePhase] = useState<GamePhase>('Lobby');
+  const [finalResults, setFinalResults] = useState<PlayerScoreSummary[]>([]);
+
   const hostRef = useRef<HostPeerManager | null>(null);
+  const gameManagerRef = useRef<GameManager>(new GameManager());
+  const bowlingGameRef = useRef<BowlingGame | null>(null);
+  if (!bowlingGameRef.current) {
+    bowlingGameRef.current = new BowlingGame({
+      onStateSync(snapshot) {
+        setBowlingSnapshot(snapshot);
+      },
+      onHaptic(clientId, pattern) {
+        if (clientId) {
+          hostRef.current?.sendHaptic(clientId, pattern);
+        }
+      },
+      onMatchFinished() {
+        const scores = gameManagerRef.current.finishGame();
+        setFinalResults(scores);
+        setGamePhase('Results');
+      },
+    });
+  }
+
+  const [bowlingSnapshot, setBowlingSnapshot] = useState<BowlingUiSnapshot>(() =>
+    bowlingGameRef.current!.getSnapshot()
+  );
+
   // Stable ref objects for each player's 60 Hz acceleration & marker trace
   const slotBufferRefs = useRef<
     [
@@ -39,6 +76,15 @@ export function ScreenPage() {
   // Throttle React state updates for telemetry cards to ~20 Hz to keep 4x60Hz rendering effortless
   const latestSlotsRef = useRef<PlayerSlot[]>(slots);
   const lastUiSyncRef = useRef<number>(0);
+  const autostartDoneRef = useRef<boolean>(false);
+
+  // Mirror GameManager phase onto body[data-state]
+  useEffect(() => {
+    document.body.dataset.state = gamePhase.toLowerCase();
+    return () => {
+      delete document.body.dataset.state;
+    };
+  }, [gamePhase]);
 
   useEffect(() => {
     const syncTimer = window.setInterval(() => {
@@ -57,6 +103,18 @@ export function ScreenPage() {
       onSlotsChange(nextSlots) {
         const prevSlots = latestSlotsRef.current;
         latestSlotsRef.current = nextSlots;
+
+        // Forward active player's phone tilt (left/right orientation) for bowling aiming
+        if (gameManagerRef.current.getPhase() === 'Playing' && bowlingGameRef.current) {
+          const activeId = bowlingGameRef.current.getActivePlayerId();
+          if (activeId) {
+            const activeSlot = nextSlots.find((s) => `player-${s.playerNumber}` === activeId);
+            if (activeSlot && activeSlot.status === 'connected') {
+              bowlingGameRef.current.setPhoneOrientation(activeId, activeSlot.orientation);
+            }
+          }
+        }
+
         // Immediately reflect connection, ping, or new swing transitions
         const hasImmediateChange = nextSlots.some(
           (slot, i) =>
@@ -77,6 +135,9 @@ export function ScreenPage() {
           buffer.splice(0, buffer.length - MAX_GRAPH_HISTORY);
         }
       },
+      onSwingDetected(_slotIndex, playerId, swing) {
+        gameManagerRef.current.routeGesture(playerId, swing);
+      },
     });
 
     hostRef.current = manager;
@@ -93,6 +154,95 @@ export function ScreenPage() {
   useEffect(() => {
     hostRef.current?.setSensitivity(sensitivity);
   }, [sensitivity]);
+
+  // Support ?autostart=1 to jump directly into Playing mode (for automated or quick keyboard testing)
+  useEffect(() => {
+    if (autostartDoneRef.current) return;
+    const params = new URLSearchParams(search);
+    if (params.get('autostart') === '1') {
+      autostartDoneRef.current = true;
+      const connectedPlayers = buildGamePlayersFromSlots(latestSlotsRef.current);
+      const roster =
+        connectedPlayers.length > 0 ? connectedPlayers : [createKeyboardDebugPlayer()];
+      const sport = bowlingGameRef.current!;
+      gameManagerRef.current.startSport(sport, roster, () => sport.getActivePlayerId());
+      setGamePhase('Playing');
+      setBowlingSnapshot(sport.getSnapshot());
+    }
+  }, [search]);
+
+  // Simulation update loop + keyboard debug controls (Arrow keys aim, Spacebar throws) while Playing
+  useEffect(() => {
+    if (gamePhase !== 'Playing') return;
+
+    const heldKeys = new Set<string>();
+    let rafId = 0;
+    let lastTime = performance.now();
+    let lastAimHudSync = 0;
+
+    const updateAimDirection = () => {
+      const left = heldKeys.has('ArrowLeft') || heldKeys.has('KeyA');
+      const right = heldKeys.has('ArrowRight') || heldKeys.has('KeyD');
+      const dir: -1 | 0 | 1 = left && !right ? -1 : right && !left ? 1 : 0;
+      bowlingGameRef.current?.setKeyboardAimDirection(dir);
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'KeyA' || e.code === 'KeyD') {
+        e.preventDefault();
+        heldKeys.add(e.code);
+        updateAimDirection();
+      } else if (e.code === 'Space' && !e.repeat) {
+        e.preventDefault();
+        bowlingGameRef.current?.triggerDebugThrow();
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (heldKeys.delete(e.code)) {
+        updateAimDirection();
+      }
+    };
+
+    const clearKeys = () => {
+      heldKeys.clear();
+      bowlingGameRef.current?.setKeyboardAimDirection(0);
+    };
+
+    const step = (now: number) => {
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+      gameManagerRef.current.update(dt);
+
+      // Sync aim slider on HUD smoothly (~15 Hz) while aiming
+      if (now - lastAimHudSync > 65 && bowlingGameRef.current) {
+        lastAimHudSync = now;
+        const snap = bowlingGameRef.current.getSnapshot();
+        setBowlingSnapshot((prev) =>
+          Math.abs(prev.aimX - snap.aimX) > 0.005 || prev.turnPhase !== snap.turnPhase
+            ? snap
+            : prev
+        );
+      }
+
+      rafId = window.requestAnimationFrame(step);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', clearKeys);
+    document.addEventListener('visibilitychange', clearKeys);
+    rafId = window.requestAnimationFrame(step);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', clearKeys);
+      document.removeEventListener('visibilitychange', clearKeys);
+      clearKeys();
+    };
+  }, [gamePhase]);
 
   const controllerUrl = roomCode
     ? `${window.location.origin}/controller?room=${roomCode}`
@@ -127,6 +277,64 @@ export function ScreenPage() {
     if (buf) buf.length = 0;
     hostRef.current?.removeSlot(slotIndex);
   };
+
+  const handleStartBowling = (useKeyboardDebug = false) => {
+    const sport = bowlingGameRef.current;
+    if (!sport) return;
+    const connectedPlayers = buildGamePlayersFromSlots(slots);
+    const roster =
+      !useKeyboardDebug && connectedPlayers.length > 0
+        ? connectedPlayers
+        : connectedPlayers.length > 0
+        ? connectedPlayers
+        : [createKeyboardDebugPlayer()];
+
+    if (gameManagerRef.current.startSport(sport, roster, () => sport.getActivePlayerId())) {
+      setFinalResults([]);
+      setBowlingSnapshot(sport.getSnapshot());
+      setGamePhase('Playing');
+    }
+  };
+
+  const handlePlayAgain = () => {
+    gameManagerRef.current.playAgain();
+    if (bowlingGameRef.current) {
+      setBowlingSnapshot(bowlingGameRef.current.getSnapshot());
+    }
+    setFinalResults([]);
+    setGamePhase('Playing');
+  };
+
+  const handleBackToLobby = () => {
+    gameManagerRef.current.returnToLobby();
+    setFinalResults([]);
+    setGamePhase('Lobby');
+  };
+
+  // Playing & Results render the full-viewport 3D Bowling Game Shell
+  if (gamePhase === 'Playing' || gamePhase === 'Results') {
+    return (
+      <div className="fixed inset-0 overflow-hidden bg-slate-950">
+        {bowlingGameRef.current?.render()}
+
+        {gamePhase === 'Playing' && (
+          <BowlingHUD
+            snapshot={bowlingSnapshot}
+            onDebugThrow={() => bowlingGameRef.current?.triggerDebugThrow()}
+            onBackToLobby={handleBackToLobby}
+          />
+        )}
+
+        {gamePhase === 'Results' && (
+          <ResultsScreen
+            results={finalResults}
+            onPlayAgain={handlePlayAgain}
+            onBackToLobby={handleBackToLobby}
+          />
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -177,7 +385,7 @@ export function ScreenPage() {
           <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
             <div className="max-w-2xl">
               <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-slate-500">
-                <span>Phase 2 · Gesture Detection &amp; Telemetry</span>
+                <span>Phase 3 · Bowling &amp; Gesture Telemetry</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums text-slate-700">
                   {connectedCount} / {MAX_PLAYERS} Players Connected
@@ -239,6 +447,35 @@ export function ScreenPage() {
                     </>
                   )}
                 </button>
+              </div>
+
+              {/* Bowling Launch Actions */}
+              <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-slate-200 pt-4">
+                <button
+                  type="button"
+                  data-start="true"
+                  disabled={connectedCount === 0}
+                  onClick={() => handleStartBowling(false)}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500 whitespace-nowrap"
+                >
+                  <Play className="h-4 w-4" aria-hidden="true" />
+                  <span>Start Bowling</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleStartBowling(true)}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
+                >
+                  <Keyboard className="h-4 w-4" aria-hidden="true" />
+                  <span>Solo Keyboard Mode</span>
+                </button>
+
+                {connectedCount === 0 && (
+                  <span className="text-xs text-slate-500">
+                    Pair at least 1 phone to enable Start Bowling, or use Solo Keyboard Mode.
+                  </span>
+                )}
               </div>
 
               {errorMsg && (

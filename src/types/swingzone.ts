@@ -55,8 +55,18 @@ export interface SwingDetectedMessage {
   isFlick: boolean;
 }
 
+// Game haptic event sent from /screen to the active thrower's phone (e.g. ball release or strike).
+export interface HapticMessage {
+  type: 'haptic';
+  pattern: 'release' | 'strike';
+}
+
 export type ClientToHostMessage = HelloMessage | SensorPacket;
-export type HostToClientMessage = WelcomeMessage | PingMessage | SwingDetectedMessage;
+export type HostToClientMessage =
+  | WelcomeMessage
+  | PingMessage
+  | SwingDetectedMessage
+  | HapticMessage;
 
 export interface SwingEvent {
   playerId: string;

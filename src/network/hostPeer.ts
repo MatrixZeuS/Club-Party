@@ -10,10 +10,12 @@ import {
 } from '../gesture/gestureEngine';
 import type {
   ClientToHostMessage,
+  FlickEvent,
   HostToClientMessage,
   PlayerSlot,
   SensitivityLevel,
   SensorPacket,
+  SwingEvent,
 } from '../types/swingzone';
 import {
   applyGestureEvent,
@@ -32,6 +34,12 @@ export interface HostCallbacks {
   onStateChange: (state: HostPeerState, roomCode: string | null, errorMessage?: string) => void;
   onSlotsChange: (slots: PlayerSlot[]) => void;
   onDebugSample?: (slotIndex: number, sample: GraphSamplePoint) => void;
+  onSwingDetected?: (
+    slotIndex: number,
+    playerId: string,
+    swing: SwingEvent,
+    flick: FlickEvent | null
+  ) => void;
 }
 
 const ICE_CONFIG = {
@@ -117,6 +125,16 @@ export class HostPeerManager {
       s.clientId === clientId ? { ...s, lastPingSentAt: Date.now() } : s
     );
     this.callbacks.onSlotsChange(this.slots);
+    return true;
+  }
+
+  sendHaptic(clientId: string, pattern: 'release' | 'strike'): boolean {
+    const conn = this.connections.get(clientId);
+    if (!conn || !conn.open) {
+      return false;
+    }
+    const msg: HostToClientMessage = { type: 'haptic', pattern };
+    conn.send(msg);
     return true;
   }
 
@@ -296,6 +314,12 @@ export class HostPeerManager {
 
         if (result.swing) {
           this.slots = applyGestureEvent(this.slots, clientId, result.swing, result.flick);
+          this.callbacks.onSwingDetected?.(
+            updatedSlot.slotIndex,
+            result.swing.playerId,
+            result.swing,
+            result.flick
+          );
           const conn = this.connections.get(clientId);
           if (conn && conn.open) {
             const feedback: HostToClientMessage = {

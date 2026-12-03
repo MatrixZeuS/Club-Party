@@ -14,6 +14,7 @@ import {
 import {
   requestMotionPermission,
   startMotionListeners,
+  triggerBowlingHaptic,
   triggerPingVibration,
   triggerSwingVibration,
   type SensorStreamHandle,
@@ -40,6 +41,7 @@ export function ControllerPage() {
   const [assignedPlayer, setAssignedPlayer] = useState<WelcomeMessage | null>(null);
   const [pingFlash, setPingFlash] = useState<boolean>(false);
   const [swingFlash, setSwingFlash] = useState<{ power: number; isFlick: boolean } | null>(null);
+  const [hapticFlash, setHapticFlash] = useState<'release' | 'strike' | null>(null);
 
   const peerRef = useRef<ClientPeerManager | null>(null);
   const sensorRef = useRef<SensorStreamHandle | null>(null);
@@ -164,6 +166,11 @@ export function ControllerPage() {
         setSwingFlash({ power, isFlick });
         window.setTimeout(() => setSwingFlash(null), 450);
       },
+      onHaptic(pattern) {
+        triggerBowlingHaptic(pattern);
+        setHapticFlash(pattern);
+        window.setTimeout(() => setHapticFlash(null), pattern === 'strike' ? 900 : 450);
+      },
       onError(msg) {
         setErrorMessage(msg);
       },
@@ -243,6 +250,12 @@ export function ControllerPage() {
           {swingFlash && (
             <p className="mt-6 rounded-xl bg-white/20 px-5 py-2.5 text-lg font-semibold">
               {swingFlash.isFlick ? 'Flick' : 'Swing'} · {Math.round(swingFlash.power * 100)}%
+            </p>
+          )}
+
+          {hapticFlash && (
+            <p className="mt-4 rounded-xl bg-white/25 px-5 py-2.5 text-lg font-bold tracking-wide">
+              {hapticFlash === 'strike' ? 'STRIKE!' : 'Ball Released'}
             </p>
           )}
         </div>

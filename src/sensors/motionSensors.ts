@@ -216,6 +216,16 @@ export function triggerSwingVibration(power: number): boolean {
   return false;
 }
 
+/**
+ * Triggers gameplay haptic feedback on ball release and a stronger double-pulse on a strike.
+ */
+export function triggerBowlingHaptic(pattern: 'release' | 'strike'): boolean {
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    return navigator.vibrate(pattern === 'strike' ? [140, 60, 220] : 85);
+  }
+  return false;
+}
+
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
