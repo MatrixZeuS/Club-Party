@@ -43,7 +43,8 @@ export interface ClientPeerCallbacks {
   onWelcome: (welcome: WelcomeMessage) => void;
   onPing: () => void;
   onSwingDetected?: (power: number, isFlick: boolean) => void;
-  onHaptic?: (pattern: 'release' | 'strike') => void;
+  onHaptic?: (pattern: 'release' | 'strike' | 'hit' | 'perfect') => void;
+  onTableTennisStatus?: (prompt: string, scoreText: string, isServer: boolean) => void;
   onError: (message: string) => void;
 }
 
@@ -204,6 +205,8 @@ export class ClientPeerManager {
         this.callbacks.onSwingDetected?.(msg.power, msg.isFlick);
       } else if (msg.type === 'haptic') {
         this.callbacks.onHaptic?.(msg.pattern);
+      } else if (msg.type === 'tt_status') {
+        this.callbacks.onTableTennisStatus?.(msg.prompt, msg.scoreText, msg.isServer);
       }
     });
 

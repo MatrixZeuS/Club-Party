@@ -58,6 +58,7 @@ export class HostPeerManager {
   private slots: PlayerSlot[] = createInitialSlots();
   private connections = new Map<string, DataConnection>(); // clientId -> active connection
   private packetWindows = new Map<string, number[]>(); // clientId -> recent timestamps for PPS
+  private clockOffsets = new Map<string, number>(); // playerId -> smoothed (hostNow - packet.timestamp)
   private gestureEngines: GestureEngine[];
   private callbacks: HostCallbacks;
   private attempts = 0;
@@ -128,7 +129,7 @@ export class HostPeerManager {
     return true;
   }
 
-  sendHaptic(clientId: string, pattern: 'release' | 'strike'): boolean {
+  sendHaptic(clientId: string, pattern: 'release' | 'strike' | 'hit' | 'perfect'): boolean {
     const conn = this.connections.get(clientId);
     if (!conn || !conn.open) {
       return false;
@@ -136,6 +137,30 @@ export class HostPeerManager {
     const msg: HostToClientMessage = { type: 'haptic', pattern };
     conn.send(msg);
     return true;
+  }
+
+  sendTableTennisStatus(
+    clientId: string,
+    prompt: string,
+    scoreText: string,
+    isServer: boolean
+  ): boolean {
+    const conn = this.connections.get(clientId);
+    if (!conn || !conn.open) {
+      return false;
+    }
+    const msg: HostToClientMessage = {
+      type: 'tt_status',
+      prompt,
+      scoreText,
+      isServer,
+    };
+    conn.send(msg);
+    return true;
+  }
+
+  getClockOffsetMs(playerId: string): number {
+    return this.clockOffsets.get(playerId) ?? 0;
   }
 
   removeSlot(slotIndex: number): void {
@@ -301,6 +326,17 @@ export class HostPeerManager {
     const updatedSlot = this.slots.find((s) => s.clientId === clientId);
 
     if (updatedSlot) {
+      const playerId = `player-${updatedSlot.playerNumber}`;
+      const rawOffset = now - packet.timestamp;
+      const prevOffset = this.clockOffsets.get(playerId);
+      if (prevOffset === undefined || Math.abs(rawOffset - prevOffset) > 1500) {
+        this.clockOffsets.set(playerId, rawOffset);
+      } else {
+        // Gently track true clock difference while resisting network delay spikes
+        const blended = prevOffset * 0.94 + Math.min(prevOffset + 25, rawOffset) * 0.06;
+        this.clockOffsets.set(playerId, blended);
+      }
+
       const engine = this.gestureEngines[updatedSlot.slotIndex];
       if (engine) {
         const result = engine.processPacket(packet);

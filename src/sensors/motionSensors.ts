@@ -226,6 +226,16 @@ export function triggerBowlingHaptic(pattern: 'release' | 'strike'): boolean {
   return false;
 }
 
+/**
+ * Triggers Table Tennis haptics: crisp short pulse on return, stronger double pulse on perfect timing.
+ */
+export function triggerTableTennisHaptic(pattern: 'hit' | 'perfect'): boolean {
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    return navigator.vibrate(pattern === 'perfect' ? [95, 45, 145] : 50);
+  }
+  return false;
+}
+
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }

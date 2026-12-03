@@ -55,10 +55,18 @@ export interface SwingDetectedMessage {
   isFlick: boolean;
 }
 
-// Game haptic event sent from /screen to the active thrower's phone (e.g. ball release or strike).
+// Game haptic event sent from /screen to the active player's phone.
 export interface HapticMessage {
   type: 'haptic';
-  pattern: 'release' | 'strike';
+  pattern: 'release' | 'strike' | 'hit' | 'perfect';
+}
+
+// Live Table Tennis status prompt and score displayed on connected phone controllers.
+export interface TableTennisStatusMessage {
+  type: 'tt_status';
+  prompt: string; // e.g. 'Your serve', 'Get ready', '' to clear
+  scoreText: string; // e.g. '7 - 5'
+  isServer: boolean;
 }
 
 export type ClientToHostMessage = HelloMessage | SensorPacket;
@@ -66,7 +74,8 @@ export type HostToClientMessage =
   | WelcomeMessage
   | PingMessage
   | SwingDetectedMessage
-  | HapticMessage;
+  | HapticMessage
+  | TableTennisStatusMessage;
 
 export interface SwingEvent {
   playerId: string;

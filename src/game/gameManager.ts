@@ -46,6 +46,23 @@ export function createKeyboardDebugPlayer(): GamePlayer {
   };
 }
 
+/**
+ * AI opponent placeholder in slot 2 (Amber) for solo Table Tennis matches.
+ */
+export function createAiOpponentPlayer(difficultyLabel: string): GamePlayer {
+  const color = PLAYER_COLORS[1];
+  return {
+    playerId: 'ai-opponent',
+    slotIndex: 1,
+    playerNumber: 2,
+    clientId: null,
+    name: `CPU (${difficultyLabel})`,
+    colorName: color.name,
+    colorHex: color.hex,
+    isKeyboardDebug: false,
+  };
+}
+
 export class GameManager {
   private phase: GamePhase = 'Lobby';
   private players: GamePlayer[] = [];
@@ -88,7 +105,7 @@ export class GameManager {
    * Routes a phone swing gesture to the active sport ONLY if it belongs to the active turn's player.
    * Returns true if the gesture was accepted for gameplay, false if ignored.
    */
-  routeGesture(playerId: string, event: SwingEvent): boolean {
+  routeGesture(playerId: string, event: SwingEvent, isFlick = false): boolean {
     if (this.phase !== 'Playing' || !this.sport) return false;
     const isRosterPlayer = this.players.some((p) => p.playerId === playerId);
     if (!isRosterPlayer) return false;
@@ -100,7 +117,7 @@ export class GameManager {
       }
     }
 
-    this.sport.onGesture(playerId, event);
+    this.sport.onGesture(playerId, event, isFlick);
     return true;
   }
 

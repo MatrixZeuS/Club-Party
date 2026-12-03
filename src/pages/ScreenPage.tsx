@@ -18,13 +18,19 @@ import {
   createKeyboardDebugPlayer,
   GameManager,
 } from '../game/gameManager';
-import { BowlingGame, type BowlingUiSnapshot } from '../game/bowling/BowlingGame';
+import {
+  TableTennisGame,
+  type TableTennisUiSnapshot,
+} from '../game/tableTennis/TableTennisGame';
+import type { TableTennisDifficulty } from '../game/tableTennis/tableTennisConfig';
 import type { GamePhase, PlayerScoreSummary } from '../game/types';
-import { BowlingHUD } from '../components/bowling/BowlingHUD';
-import { ResultsScreen } from '../components/bowling/ResultsScreen';
+import { TableTennisHUD } from '../components/tableTennis/TableTennisHUD';
+import { TableTennisResultsScreen } from '../components/tableTennis/TableTennisResultsScreen';
+import { IS_SOFTWARE_GL } from '../game/tableTennis/tableMaterials';
 
 const MAX_GRAPH_HISTORY = 220;
 const SENSITIVITY_LEVELS: SensitivityLevel[] = ['low', 'medium', 'high'];
+const DIFFICULTIES: TableTennisDifficulty[] = ['easy', 'medium', 'hard'];
 
 export function ScreenPage() {
   const { search } = useLocationState();
@@ -37,20 +43,27 @@ export function ScreenPage() {
   const [showDebugOverlay, setShowDebugOverlay] = useState<boolean>(true);
 
   const [gamePhase, setGamePhase] = useState<GamePhase>('Lobby');
+  const [difficulty, setDifficulty] = useState<TableTennisDifficulty>('medium');
   const [finalResults, setFinalResults] = useState<PlayerScoreSummary[]>([]);
 
   const hostRef = useRef<HostPeerManager | null>(null);
   const gameManagerRef = useRef<GameManager>(new GameManager());
-  const bowlingGameRef = useRef<BowlingGame | null>(null);
-  if (!bowlingGameRef.current) {
-    bowlingGameRef.current = new BowlingGame({
+  const tableTennisRef = useRef<TableTennisGame | null>(null);
+  if (!tableTennisRef.current) {
+    tableTennisRef.current = new TableTennisGame({
       onStateSync(snapshot) {
-        setBowlingSnapshot(snapshot);
+        setTtSnapshot(snapshot);
       },
       onHaptic(clientId, pattern) {
         if (clientId) {
           hostRef.current?.sendHaptic(clientId, pattern);
         }
+      },
+      onPhoneStatusSync(clientId, prompt, scoreText, isServer) {
+        hostRef.current?.sendTableTennisStatus(clientId, prompt, scoreText, isServer);
+      },
+      getClockOffsetMs(playerId) {
+        return hostRef.current?.getClockOffsetMs(playerId) ?? 0;
       },
       onMatchFinished() {
         const scores = gameManagerRef.current.finishGame();
@@ -60,8 +73,8 @@ export function ScreenPage() {
     });
   }
 
-  const [bowlingSnapshot, setBowlingSnapshot] = useState<BowlingUiSnapshot>(() =>
-    bowlingGameRef.current!.getSnapshot()
+  const [ttSnapshot, setTtSnapshot] = useState<TableTennisUiSnapshot>(() =>
+    tableTennisRef.current!.getSnapshot()
   );
 
   // Stable ref objects for each player's 60 Hz acceleration & marker trace
@@ -104,13 +117,14 @@ export function ScreenPage() {
         const prevSlots = latestSlotsRef.current;
         latestSlotsRef.current = nextSlots;
 
-        // Forward active player's phone tilt (left/right orientation) for bowling aiming
-        if (gameManagerRef.current.getPhase() === 'Playing' && bowlingGameRef.current) {
-          const activeId = bowlingGameRef.current.getActivePlayerId();
-          if (activeId) {
-            const activeSlot = nextSlots.find((s) => `player-${s.playerNumber}` === activeId);
-            if (activeSlot && activeSlot.status === 'connected') {
-              bowlingGameRef.current.setPhoneOrientation(activeId, activeSlot.orientation);
+        // Forward connected players' phone tilt (orientation.gamma) for shot aiming
+        if (gameManagerRef.current.getPhase() === 'Playing' && tableTennisRef.current) {
+          for (const slot of nextSlots) {
+            if (slot.status === 'connected') {
+              tableTennisRef.current.setPhoneOrientation(
+                `player-${slot.playerNumber}`,
+                slot.orientation
+              );
             }
           }
         }
@@ -135,8 +149,8 @@ export function ScreenPage() {
           buffer.splice(0, buffer.length - MAX_GRAPH_HISTORY);
         }
       },
-      onSwingDetected(_slotIndex, playerId, swing) {
-        gameManagerRef.current.routeGesture(playerId, swing);
+      onSwingDetected(_slotIndex, playerId, swing, flick) {
+        gameManagerRef.current.routeGesture(playerId, swing, flick !== null);
       },
     });
 
@@ -155,6 +169,11 @@ export function ScreenPage() {
     hostRef.current?.setSensitivity(sensitivity);
   }, [sensitivity]);
 
+  // Push AI difficulty selection live into the Table Tennis sport module
+  useEffect(() => {
+    tableTennisRef.current?.setDifficulty(difficulty);
+  }, [difficulty]);
+
   // Support ?autostart=1 to jump directly into Playing mode (for automated or quick keyboard testing)
   useEffect(() => {
     if (autostartDoneRef.current) return;
@@ -164,14 +183,15 @@ export function ScreenPage() {
       const connectedPlayers = buildGamePlayersFromSlots(latestSlotsRef.current);
       const roster =
         connectedPlayers.length > 0 ? connectedPlayers : [createKeyboardDebugPlayer()];
-      const sport = bowlingGameRef.current!;
-      gameManagerRef.current.startSport(sport, roster, () => sport.getActivePlayerId());
+      const sport = tableTennisRef.current!;
+      sport.setDifficulty(difficulty);
+      gameManagerRef.current.startSport(sport, roster);
       setGamePhase('Playing');
-      setBowlingSnapshot(sport.getSnapshot());
+      setTtSnapshot(sport.getSnapshot());
     }
-  }, [search]);
+  }, [search, difficulty]);
 
-  // Simulation update loop + keyboard debug controls (Arrow keys aim, Spacebar throws) while Playing
+  // Simulation update loop + keyboard debug controls (Arrows aim, Space swings, F spin flick) while Playing
   useEffect(() => {
     if (gamePhase !== 'Playing') return;
 
@@ -184,7 +204,7 @@ export function ScreenPage() {
       const left = heldKeys.has('ArrowLeft') || heldKeys.has('KeyA');
       const right = heldKeys.has('ArrowRight') || heldKeys.has('KeyD');
       const dir: -1 | 0 | 1 = left && !right ? -1 : right && !left ? 1 : 0;
-      bowlingGameRef.current?.setKeyboardAimDirection(dir);
+      tableTennisRef.current?.setKeyboardAimDirection(dir);
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -194,7 +214,10 @@ export function ScreenPage() {
         updateAimDirection();
       } else if (e.code === 'Space' && !e.repeat) {
         e.preventDefault();
-        bowlingGameRef.current?.triggerDebugThrow();
+        tableTennisRef.current?.triggerDebugSwing(false);
+      } else if (e.code === 'KeyF' && !e.repeat) {
+        e.preventDefault();
+        tableTennisRef.current?.triggerDebugSwing(true);
       }
     };
 
@@ -206,20 +229,20 @@ export function ScreenPage() {
 
     const clearKeys = () => {
       heldKeys.clear();
-      bowlingGameRef.current?.setKeyboardAimDirection(0);
+      tableTennisRef.current?.setKeyboardAimDirection(0);
     };
 
     const step = (now: number) => {
-      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      const dt = Math.min((now - lastTime) / 1000, IS_SOFTWARE_GL ? 0.25 : 0.05);
       lastTime = now;
       gameManagerRef.current.update(dt);
 
       // Sync aim slider on HUD smoothly (~15 Hz) while aiming
-      if (now - lastAimHudSync > 65 && bowlingGameRef.current) {
+      if (now - lastAimHudSync > 65 && tableTennisRef.current) {
         lastAimHudSync = now;
-        const snap = bowlingGameRef.current.getSnapshot();
-        setBowlingSnapshot((prev) =>
-          Math.abs(prev.aimX - snap.aimX) > 0.005 || prev.turnPhase !== snap.turnPhase
+        const snap = tableTennisRef.current.getSnapshot();
+        setTtSnapshot((prev) =>
+          Math.abs(prev.aimX - snap.aimX) > 0.005 || prev.rallyHits !== snap.rallyHits
             ? snap
             : prev
         );
@@ -278,55 +301,61 @@ export function ScreenPage() {
     hostRef.current?.removeSlot(slotIndex);
   };
 
-  const handleStartBowling = (useKeyboardDebug = false) => {
-    const sport = bowlingGameRef.current;
+  const handleStartTableTennis = (useKeyboardDebug = false) => {
+    const sport = tableTennisRef.current;
     if (!sport) return;
+    sport.setDifficulty(difficulty);
     const connectedPlayers = buildGamePlayersFromSlots(slots);
     const roster =
       !useKeyboardDebug && connectedPlayers.length > 0
-        ? connectedPlayers
+        ? connectedPlayers.slice(0, 2)
         : connectedPlayers.length > 0
-        ? connectedPlayers
+        ? connectedPlayers.slice(0, 2)
         : [createKeyboardDebugPlayer()];
 
-    if (gameManagerRef.current.startSport(sport, roster, () => sport.getActivePlayerId())) {
+    if (gameManagerRef.current.startSport(sport, roster)) {
       setFinalResults([]);
-      setBowlingSnapshot(sport.getSnapshot());
+      setTtSnapshot(sport.getSnapshot());
       setGamePhase('Playing');
     }
   };
 
   const handlePlayAgain = () => {
     gameManagerRef.current.playAgain();
-    if (bowlingGameRef.current) {
-      setBowlingSnapshot(bowlingGameRef.current.getSnapshot());
+    if (tableTennisRef.current) {
+      setTtSnapshot(tableTennisRef.current.getSnapshot());
     }
     setFinalResults([]);
     setGamePhase('Playing');
   };
 
   const handleBackToLobby = () => {
+    for (const s of latestSlotsRef.current) {
+      if (s.status === 'connected' && s.clientId) {
+        hostRef.current?.sendTableTennisStatus(s.clientId, '', '', false);
+      }
+    }
     gameManagerRef.current.returnToLobby();
     setFinalResults([]);
     setGamePhase('Lobby');
   };
 
-  // Playing & Results render the full-viewport 3D Bowling Game Shell
+  // Playing & Results render the full-viewport 3D Table Tennis Game Shell
   if (gamePhase === 'Playing' || gamePhase === 'Results') {
     return (
       <div className="fixed inset-0 overflow-hidden bg-slate-950">
-        {bowlingGameRef.current?.render()}
+        {tableTennisRef.current?.render()}
 
         {gamePhase === 'Playing' && (
-          <BowlingHUD
-            snapshot={bowlingSnapshot}
-            onDebugThrow={() => bowlingGameRef.current?.triggerDebugThrow()}
+          <TableTennisHUD
+            snapshot={ttSnapshot}
+            onDebugSwing={(isFlick) => tableTennisRef.current?.triggerDebugSwing(isFlick)}
             onBackToLobby={handleBackToLobby}
           />
         )}
 
         {gamePhase === 'Results' && (
-          <ResultsScreen
+          <TableTennisResultsScreen
             results={finalResults}
             onPlayAgain={handlePlayAgain}
             onBackToLobby={handleBackToLobby}
@@ -385,7 +414,7 @@ export function ScreenPage() {
           <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
             <div className="max-w-2xl">
               <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-slate-500">
-                <span>Phase 3 · Bowling &amp; Gesture Telemetry</span>
+                <span>Phase 3 · Table Tennis &amp; Gesture Telemetry</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums text-slate-700">
                   {connectedCount} / {MAX_PLAYERS} Players Connected
@@ -449,31 +478,53 @@ export function ScreenPage() {
                 </button>
               </div>
 
-              {/* Bowling Launch Actions */}
+              {/* Table Tennis Launch Actions + AI Difficulty */}
               <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-slate-200 pt-4">
                 <button
                   type="button"
                   data-start="true"
                   disabled={connectedCount === 0}
-                  onClick={() => handleStartBowling(false)}
+                  onClick={() => handleStartTableTennis(false)}
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-blue-700 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500 whitespace-nowrap"
                 >
                   <Play className="h-4 w-4" aria-hidden="true" />
-                  <span>Start Bowling</span>
+                  <span>
+                    {connectedCount >= 2 ? 'Start 2P Table Tennis' : 'Start Table Tennis'}
+                  </span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => handleStartBowling(true)}
+                  onClick={() => handleStartTableTennis(true)}
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
                 >
                   <Keyboard className="h-4 w-4" aria-hidden="true" />
-                  <span>Solo Keyboard Mode</span>
+                  <span>Solo vs AI (Keyboard)</span>
                 </button>
+
+                {connectedCount < 2 && (
+                  <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+                    <span className="px-2 text-[11px] font-semibold text-slate-500">AI</span>
+                    {DIFFICULTIES.map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => setDifficulty(lvl)}
+                        className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold capitalize transition-colors ${
+                          difficulty === lvl
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {lvl}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 {connectedCount === 0 && (
                   <span className="text-xs text-slate-500">
-                    Pair at least 1 phone to enable Start Bowling, or use Solo Keyboard Mode.
+                    Connect 1 phone for vs AI or 2 phones for 2P, or test with Solo vs AI (Keyboard).
                   </span>
                 )}
               </div>
