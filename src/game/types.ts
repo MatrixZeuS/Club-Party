@@ -34,7 +34,7 @@ export interface PlayerScoreSummary {
  */
 export interface SportModule {
   init(players: GamePlayer[]): void;
-  onGesture(playerId: string, event: SwingEvent, isFlick?: boolean): void;
+  onGesture(playerId: string, event: SwingEvent): void;
   update(dt: number): void;
   render(): ReactNode;
   getScores(): PlayerScoreSummary[];

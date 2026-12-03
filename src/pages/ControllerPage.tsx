@@ -17,7 +17,6 @@ import {
   triggerBowlingHaptic,
   triggerPingVibration,
   triggerSwingVibration,
-  triggerTableTennisHaptic,
   type SensorStreamHandle,
 } from '../sensors/motionSensors';
 import { createWakeLockManager, type WakeLockController } from '../sensors/wakeLock';
@@ -42,12 +41,7 @@ export function ControllerPage() {
   const [assignedPlayer, setAssignedPlayer] = useState<WelcomeMessage | null>(null);
   const [pingFlash, setPingFlash] = useState<boolean>(false);
   const [swingFlash, setSwingFlash] = useState<{ power: number; isFlick: boolean } | null>(null);
-  const [hapticFlash, setHapticFlash] = useState<'release' | 'strike' | 'hit' | 'perfect' | null>(null);
-  const [ttStatus, setTtStatus] = useState<{
-    prompt: string;
-    scoreText: string;
-    isServer: boolean;
-  } | null>(null);
+  const [hapticFlash, setHapticFlash] = useState<'release' | 'strike' | null>(null);
 
   const peerRef = useRef<ClientPeerManager | null>(null);
   const sensorRef = useRef<SensorStreamHandle | null>(null);
@@ -173,23 +167,9 @@ export function ControllerPage() {
         window.setTimeout(() => setSwingFlash(null), 450);
       },
       onHaptic(pattern) {
-        if (pattern === 'hit' || pattern === 'perfect') {
-          triggerTableTennisHaptic(pattern);
-        } else {
-          triggerBowlingHaptic(pattern);
-        }
+        triggerBowlingHaptic(pattern);
         setHapticFlash(pattern);
-        window.setTimeout(
-          () => setHapticFlash(null),
-          pattern === 'strike' || pattern === 'perfect' ? 850 : 450
-        );
-      },
-      onTableTennisStatus(prompt, scoreText, isServer) {
-        if (!prompt && !scoreText) {
-          setTtStatus(null);
-        } else {
-          setTtStatus({ prompt, scoreText, isServer });
-        }
+        window.setTimeout(() => setHapticFlash(null), pattern === 'strike' ? 900 : 450);
       },
       onError(msg) {
         setErrorMessage(msg);
@@ -261,19 +241,6 @@ export function ControllerPage() {
             {statusLabel}
           </h1>
 
-          {ttStatus && (
-            <div className="mt-6 rounded-2xl border border-white/25 bg-black/25 px-7 py-4">
-              <div className="font-display text-4xl font-bold tracking-tight">
-                {ttStatus.prompt}
-              </div>
-              {ttStatus.scoreText && (
-                <div className="mt-1 font-mono text-2xl font-bold tabular-nums opacity-95">
-                  {ttStatus.scoreText}
-                </div>
-              )}
-            </div>
-          )}
-
           {pingFlash && (
             <p className="mt-6 rounded-xl bg-white/20 px-5 py-2.5 text-lg font-semibold">
               Vibration ping received
@@ -288,13 +255,7 @@ export function ControllerPage() {
 
           {hapticFlash && (
             <p className="mt-4 rounded-xl bg-white/25 px-5 py-2.5 text-lg font-bold tracking-wide">
-              {hapticFlash === 'perfect'
-                ? 'PERFECT HIT!'
-                : hapticFlash === 'hit'
-                ? 'Good Hit!'
-                : hapticFlash === 'strike'
-                ? 'STRIKE!'
-                : 'Ball Released'}
+              {hapticFlash === 'strike' ? 'STRIKE!' : 'Ball Released'}
             </p>
           )}
         </div>
